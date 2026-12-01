@@ -1,0 +1,248 @@
+-- Redz Hub Script para ejecutor (Delta)
+-- Proyecto: Auto Farm & Auto Stats
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+local VirtualUser = game:GetService("VirtualUser")
+
+local player = Players.LocalPlayer
+
+-- Anti-AFK integrado para evitar que el ejecutor te desconecte tras 20 min
+player.Idled:Connect(function()
+	VirtualUser:Button2Down(Vector2.new(0,0), workspace.CurrentCamera.CFrame)
+	task.wait(1)
+	VirtualUser:Button2Up(Vector2.new(0,0), workspace.CurrentCamera.CFrame)
+end)
+
+-- Obtener o crear carpeta de Remotes para comunicación
+local Remotes = ReplicatedStorage:FindFirstChild("Remotes")
+if not Remotes then
+	Remotes = Instance.new("Folder")
+	Remotes.Name = "Remotes"
+	Remotes.Parent = ReplicatedStorage
+end
+
+local RequestQuestEvent = Remotes:FindFirstChild("RequestQuest") or Instance.new("RemoteEvent", Remotes)
+RequestQuestEvent.Name = "RequestQuest"
+
+local AttackEvent = Remotes:FindFirstChild("PerformAttack") or Instance.new("RemoteEvent", Remotes)
+AttackEvent.Name = "PerformAttack"
+
+local AllocateStatEvent = Remotes:FindFirstChild("AllocateStat") or Instance.new("RemoteEvent", Remotes)
+AllocateStatEvent.Name = "AllocateStat"
+
+-- Cargar la librería visual de Orion (Menú estilo Redz Hub)
+local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/shlexware/Orion/main/source"))()
+local Window = Library:MakeWindow({
+	Name = "Redz Hub | Delta Edition",
+	HidePremium = true,
+	SaveConfig = false,
+	IntroText = "Loading Redz Hub..."
+})
+
+-- Estado Global (Flags)
+local Flags = {
+	AutoFarm = false,
+	AutoQuest = false,
+	SelectMob = "Bandit",
+	SelectQuest = "BanditQuest1",
+	DistanceHover = 7,
+	FastAttack = true,
+	AutoStatFuerza = false,
+	AutoStatFruta = false,
+	AutoStatDefensa = false,
+	StatPointsPerTick = 1
+}
+
+-- Pestañas del Menú
+local MainTab = Window:MakeTab({ Name = "Main Farm", Icon = "rbxassetid://4483345998", PremiumOnly = false })
+local StatsTab = Window:MakeTab({ Name = "Auto Stats", Icon = "rbxassetid://4483345998", PremiumOnly = false })
+local CombatTab = Window:MakeTab({ Name = "Combat", Icon = "rbxassetid://4483345998", PremiumOnly = false })
+
+--- PESTAÑA MAIN (AUTO FARM) ---
+MainTab:AddSection({ Name = "Configuración de Farm" })
+
+MainTab:AddDropdown({
+	Name = "Seleccionar Monstruo",
+	Default = "Bandit",
+	Options = { "Bandit", "Monkey", "Gorilla", "Pirate", "Desert Bandit" },
+	Callback = function(value)
+		Flags.SelectMob = value
+	end
+})
+
+MainTab:AddDropdown({
+	Name = "Seleccionar Misión",
+	Default = "BanditQuest1",
+	Options = { "BanditQuest1", "JungleQuest1", "DesertQuest1" },
+	Callback = function(value)
+		Flags.SelectQuest = value
+	end
+})
+
+MainTab:AddToggle({
+	Name = "Auto Misión",
+	Default = false,
+	Callback = function(state)
+		Flags.AutoQuest = state
+	end
+})
+
+MainTab:AddToggle({
+	Name = "Auto Farm Level",
+	Default = false,
+	Callback = function(state)
+		Flags.AutoFarm = state
+	end
+})
+
+--- PESTAÑA AUTO STATS ---
+StatsTab:AddSection({ Name = "Asignación Automática de Puntos" })
+
+StatsTab:AddToggle({
+	Name = "Auto Fuerza",
+	Default = false,
+	Callback = function(state)
+		Flags.AutoStatFuerza = state
+	end
+})
+
+StatsTab:AddToggle({
+	Name = "Auto Fruta",
+	Default = false,
+	Callback = function(state)
+		Flags.AutoStatFruta = state
+	end
+})
+
+StatsTab:AddToggle({
+	Name = "Auto Defensa",
+	Default = false,
+	Callback = function(state)
+		Flags.AutoStatDefensa = state
+	end
+})
+
+StatsTab:AddSlider({
+	Name = "Puntos por Pulso",
+	Min = 1,
+	Max = 25,
+	Default = 1,
+	Color = Color3.fromRGB(255, 50, 50),
+	Increment = 1,
+	ValueName = "pts",
+	Callback = function(value)
+		Flags.StatPointsPerTick = value
+	end
+})
+
+--- PESTAÑA COMBAT ---
+CombatTab:AddSection({ Name = "Opciones de Combate" })
+
+CombatTab:AddToggle({
+	Name = "Ataque Rápido (Fast Attack)",
+	Default = true,
+	Callback = function(state)
+		Flags.FastAttack = state
+	end
+})
+
+CombatTab:AddSlider({
+	Name = "Distancia de Flotación",
+	Min = 4,
+	Max = 12,
+	Default = 7,
+	Color = Color3.fromRGB(255, 50, 50),
+	Increment = 1,
+	ValueName = "studs",
+	Callback = function(value)
+		Flags.DistanceHover = value
+	end
+})
+
+--- LÓGICA DE BÚSQUEDA Y MOVIMIENTO ---
+
+local EnemiesFolder = workspace:FindFirstChild("Enemies") or workspace
+
+local function getClosestEnemy(name)
+	local character = player.Character
+	local root = character and character:FindFirstChild("HumanoidRootPart")
+	if not root then return nil end
+
+	local closest, dist = nil, math.huge
+	for _, enemy in ipairs(EnemiesFolder:GetChildren()) do
+		if enemy:IsA("Model") and enemy.Name == name then
+			local hum = enemy:FindFirstChildOfClass("Humanoid")
+			local hrp = enemy:FindFirstChild("HumanoidRootPart")
+			if hum and hrp and hum.Health > 0 then
+				local d = (hrp.Position - root.Position).Magnitude
+				if d < dist then
+					dist = d
+					closest = enemy
+				end
+			end
+		end
+	end
+	return closest
+end
+
+-- Bucle principal de Auto Farm
+local lastAttack = 0
+
+RunService.Heartbeat:Connect(function()
+	if not Flags.AutoFarm then return end
+
+	local character = player.Character
+	local root = character and character:FindFirstChild("HumanoidRootPart")
+	local hum = character and character:FindFirstChildOfClass("Humanoid")
+	if not root or not hum or hum.Health <= 0 then return end
+
+	-- Pedir Misión
+	if Flags.AutoQuest and RequestQuestEvent then
+		if not player:GetAttribute("ActiveQuestId") then
+			RequestQuestEvent:FireServer(Flags.SelectQuest)
+		end
+	end
+
+	-- Buscar objetivo y flotar sobre él
+	local target = getClosestEnemy(Flags.SelectMob)
+	if target and target:FindFirstChild("HumanoidRootPart") then
+		local enemyRoot = target.HumanoidRootPart
+		-- Flotar a la altura establecida en DistanceHover sobre el NPC
+		local targetCFrame = enemyRoot.CFrame * CFrame.new(0, Flags.DistanceHover, 0) * CFrame.Angles(math.rad(-90), 0, 0)
+		root.CFrame = targetCFrame
+
+		-- Enviar ataque al servidor
+		local delayTime = Flags.FastAttack and 0.12 or 0.35
+		if os.clock() - lastAttack >= delayTime then
+			lastAttack = os.clock()
+			AttackEvent:FireServer(target)
+		end
+	end
+end)
+
+-- Bucle independiente para Auto-Stats
+task.spawn(function()
+	while task.wait(0.3) do
+		local points = player:GetAttribute("StatPoints")
+		if typeof(points) ~= "number" then
+			local ptsObj = player:FindFirstChild("leaderstats") and player.leaderstats:FindFirstChild("StatPoints")
+			points = ptsObj and ptsObj.Value or 0
+		end
+
+		if points and points > 0 then
+			if Flags.AutoStatFuerza then
+				AllocateStatEvent:FireServer("Fuerza", Flags.StatPointsPerTick)
+			end
+			if Flags.AutoStatFruta then
+				AllocateStatEvent:FireServer("Fruta", Flags.StatPointsPerTick)
+			end
+			if Flags.AutoStatDefensa then
+				AllocateStatEvent:FireServer("Defensa", Flags.StatPointsPerTick)
+			end
+		end
+	end
+end)
+
+Library:Init()
